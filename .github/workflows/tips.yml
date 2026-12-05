@@ -1,0 +1,136 @@
+# Creates or updates the tip jar products in App Store Connect from store/ios/tips.json:
+# consumable in-app purchases with their name, description, New Zealand price, availability and review screenshot.
+# Run it from the Actions tab → "Tip jar products" → Run workflow. Safe to run again.
+name: Tip jar products
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  tips:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the app from the website repository
+        uses: actions/checkout@v4
+        with:
+          repository: MFarrath/steadycent
+          path: site
+      - run: pip install --quiet pyjwt cryptography requests playwright && python3 -m playwright install --with-deps chromium >/dev/null
+      - name: Take the review screenshot of the tip sheet
+        run: |
+          python3 - <<'EOF'
+          import asyncio, pathlib
+          from playwright.async_api import async_playwright
+          MOCK = """window.Capacitor={isNativePlatform:()=>true,getPlatform:()=>'ios',Plugins:{NativePurchases:{
+           getProducts:async()=>({products:[{identifier:'net.steadycent.app.tip.coffee',priceString:'$2.99'},{identifier:'net.steadycent.app.tip.bigcoffee',priceString:'$5.99'},{identifier:'net.steadycent.app.tip.coffeecake',priceString:'$9.99'}]}),
+           purchaseProduct:async()=>({})}}};"""
+          async def main():
+              async with async_playwright() as p:
+                  b = await p.chromium.launch()
+                  ctx = await b.new_context(viewport={'width': 430, 'height': 932}, device_scale_factor=3, locale='en-NZ')
+                  await ctx.add_init_script(MOCK)
+                  pg = await ctx.new_page()
+                  await pg.goto(pathlib.Path('site/app/index.html').resolve().as_uri()); await pg.wait_for_timeout(1500)
+                  await pg.click('#sampleBtn'); await pg.wait_for_timeout(800)
+                  await pg.add_style_tag(content='#toast{display:none!important}')
+                  await pg.evaluate('openSettings()'); await pg.wait_for_timeout(400)
+                  await pg.evaluate("document.querySelector('#supBtn').click()"); await pg.wait_for_timeout(800)
+                  await pg.screenshot(path='tip-review.png')
+                  await b.close()
+          asyncio.run(main())
+          EOF
+          ls -la tip-review.png
+      - name: Create or update the tip products
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json, os, sys, time, jwt, requests
+          T = json.load(open('store/ios/tips.json'))
+          now = int(time.time())
+          tok = jwt.encode({'iss': os.environ['ASC_ISSUER_ID'].strip(), 'iat': now, 'exp': now + 1200, 'aud': 'appstoreconnect-v1'},
+                           os.environ['ASC_KEY_P8'].strip(), algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'].strip(), 'typ': 'JWT'})
+          BASE = 'https://api.appstoreconnect.apple.com/'
+          H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
+          def call(m, path, ok404=False, **kw):
+              r = requests.request(m, path if path.startswith('http') else BASE + path, headers=H, **kw)
+              if ok404 and r.status_code == 404: return None
+              if not r.ok:
+                  try: errs = '; '.join((e.get('title') or '') + ' – ' + (e.get('detail') or '') for e in r.json().get('errors', []))
+                  except Exception: errs = r.text[:400]
+                  sys.exit(f'{m} {path} failed (HTTP {r.status_code}): {errs}')
+              return r.json() if r.content else {}
+          def all_pages(path, params=None):
+              out, url = [], BASE + path
+              while url:
+                  d = call('GET', url, params=params); params = None
+                  out += d.get('data', []); url = (d.get('links') or {}).get('next')
+              return out
+
+          app = [a for a in call('GET', 'v1/apps', params={'filter[bundleId]': 'net.steadycent.app'})['data'] if a['attributes']['bundleId'] == 'net.steadycent.app'][0]
+          locale = app['attributes'].get('primaryLocale') or 'en-GB'
+          existing = {i['attributes']['productId']: i for i in all_pages(f"v1/apps/{app['id']}/inAppPurchasesV2", {'limit': 200})}
+          territories = [t['id'] for t in all_pages('v1/territories', {'limit': 200})]
+          shot = open('tip-review.png', 'rb').read()
+
+          for p in T['products']:
+              pid = p['productId']
+              iap = existing.get(pid)
+              if not iap:
+                  iap = call('POST', 'v2/inAppPurchases', json={'data': {'type': 'inAppPurchases', 'attributes': {
+                      'name': p['refName'], 'productId': pid, 'inAppPurchaseType': 'CONSUMABLE', 'reviewNote': T['reviewNote']},
+                      'relationships': {'app': {'data': {'type': 'apps', 'id': app['id']}}}}})['data']
+                  print(f'+ Created {pid}')
+              else:
+                  call('PATCH', f"v2/inAppPurchases/{iap['id']}", json={'data': {'type': 'inAppPurchases', 'id': iap['id'], 'attributes': {'name': p['refName'], 'reviewNote': T['reviewNote']}}})
+                  print(f'= Found {pid} ({iap["attributes"].get("state")})')
+              iid = iap['id']
+
+              # Name and description shown to customers
+              locs = call('GET', f'v2/inAppPurchases/{iid}/inAppPurchaseLocalizations')['data']
+              loc = next((l for l in locs if l['attributes']['locale'] == locale), None)
+              attrs = {'name': p['name'], 'description': p['description']}
+              if loc: call('PATCH', f"v1/inAppPurchaseLocalizations/{loc['id']}", json={'data': {'type': 'inAppPurchaseLocalizations', 'id': loc['id'], 'attributes': attrs}})
+              else: call('POST', 'v1/inAppPurchaseLocalizations', json={'data': {'type': 'inAppPurchaseLocalizations', 'attributes': dict(attrs, locale=locale),
+                        'relationships': {'inAppPurchaseV2': {'data': {'type': 'inAppPurchases', 'id': iid}}}}})
+              print(f'  ✓ {locale}: {p["name"]}')
+
+              # Price (set in NZD; Apple works out the other countries)
+              pts = all_pages(f'v2/inAppPurchases/{iid}/pricePoints', {'filter[territory]': T['baseTerritory'], 'limit': 200})
+              pt = next((x for x in pts if x['attributes'].get('customerPrice') == p['price']), None)
+              if not pt: sys.exit(f"No {T['baseTerritory']} price point of {p['price']} for {pid}. Nearby: " + ', '.join(sorted({x['attributes']['customerPrice'] for x in pts})[:40]))
+              call('POST', 'v1/inAppPurchasePriceSchedules', json={'data': {'type': 'inAppPurchasePriceSchedules', 'relationships': {
+                      'inAppPurchase': {'data': {'type': 'inAppPurchases', 'id': iid}},
+                      'baseTerritory': {'data': {'type': 'territories', 'id': T['baseTerritory']}},
+                      'manualPrices': {'data': [{'type': 'inAppPurchasePrices', 'id': '${p1}'}]}}},
+                  'included': [{'type': 'inAppPurchasePrices', 'id': '${p1}', 'attributes': {'startDate': None},
+                      'relationships': {'inAppPurchasePricePoint': {'data': {'type': 'inAppPurchasePricePoints', 'id': pt['id']}}}}]})
+              print(f'  ✓ Price NZ${p["price"]}')
+
+              # Availability: wherever the app is sold
+              av = call('GET', f'v2/inAppPurchases/{iid}/inAppPurchaseAvailability', ok404=True)
+              if not av or not av.get('data'):
+                  call('POST', 'v1/inAppPurchaseAvailabilities', json={'data': {'type': 'inAppPurchaseAvailabilities',
+                      'attributes': {'availableInNewTerritories': True},
+                      'relationships': {'inAppPurchase': {'data': {'type': 'inAppPurchases', 'id': iid}},
+                                        'availableTerritories': {'data': [{'type': 'territories', 'id': t} for t in territories]}}}})
+                  print('  ✓ Availability')
+
+              # Review screenshot (required before Apple will review the product)
+              cur = call('GET', f'v2/inAppPurchases/{iid}/appStoreReviewScreenshot', ok404=True)
+              if cur and cur.get('data'):
+                  call('DELETE', f"v1/inAppPurchaseAppStoreReviewScreenshots/{cur['data']['id']}")
+              res = call('POST', 'v1/inAppPurchaseAppStoreReviewScreenshots', json={'data': {'type': 'inAppPurchaseAppStoreReviewScreenshots',
+                      'attributes': {'fileName': 'tip-sheet.png', 'fileSize': len(shot)},
+                      'relationships': {'inAppPurchaseV2': {'data': {'type': 'inAppPurchases', 'id': iid}}}}})['data']
+              for op in res['attributes']['uploadOperations']:
+                  part = shot[op['offset']:op['offset'] + op['length']]
+                  r = requests.request(op['method'], op['url'], data=part, headers={h['name']: h['value'] for h in op.get('requestHeaders', [])})
+                  if not r.ok: sys.exit(f'Screenshot upload failed (HTTP {r.status_code})')
+              call('PATCH', f"v1/inAppPurchaseAppStoreReviewScreenshots/{res['id']}", json={'data': {'type': 'inAppPurchaseAppStoreReviewScreenshots', 'id': res['id'],
+                      'attributes': {'uploaded': True, 'sourceFileChecksum': hashlib.md5(shot).hexdigest()}}})
+              print('  ✓ Review screenshot')
+          print('Done. In App Store Connect → SteadyCent → In-App Purchases, each tip should show "Ready to Submit".')
+          EOF
