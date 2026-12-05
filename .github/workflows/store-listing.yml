@@ -1,0 +1,66 @@
+# Fills in the App Store listing text for the version being prepared, from store/ios/listing.json:
+# subtitle, promotional text, description, keywords, support / marketing / privacy policy links and categories.
+# Run it from the Actions tab → "App Store listing text" → Run workflow. Safe to run again after editing listing.json.
+name: App Store listing text
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  listing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet pyjwt cryptography requests
+      - name: Update the listing
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys, time, jwt, requests
+          L = json.load(open('store/ios/listing.json'))
+          now = int(time.time())
+          tok = jwt.encode({'iss': os.environ['ASC_ISSUER_ID'].strip(), 'iat': now, 'exp': now + 1200, 'aud': 'appstoreconnect-v1'},
+                           os.environ['ASC_KEY_P8'].strip(), algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'].strip(), 'typ': 'JWT'})
+          A = 'https://api.appstoreconnect.apple.com/v1/'
+          H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
+          def call(m, path, **kw):
+              r = requests.request(m, A + path, headers=H, **kw)
+              if not r.ok:
+                  try: errs = '; '.join((e.get('title') or '') + ' – ' + (e.get('detail') or '') for e in r.json().get('errors', []))
+                  except Exception: errs = r.text[:300]
+                  sys.exit(f'{m} {path} failed (HTTP {r.status_code}): {errs}')
+              return r.json() if r.content else {}
+          apps = [a for a in call('GET', 'apps', params={'filter[bundleId]': 'net.steadycent.app'})['data'] if a['attributes']['bundleId'] == 'net.steadycent.app']
+          if not apps: sys.exit('App not found in App Store Connect.')
+          app = apps[0]; primary = app['attributes'].get('primaryLocale')
+          print('App:', app['attributes']['name'], '| primary language:', primary)
+
+          # The version being prepared (1.0 to start with)
+          editable = {'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED', 'INVALID_BINARY'}
+          vers = [v for v in call('GET', f"apps/{app['id']}/appStoreVersions", params={'filter[platform]': 'IOS', 'limit': 20})['data']
+                  if v['attributes'].get('appStoreState') in editable or v['attributes'].get('appVersionState') in ('PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED', 'INVALID_BINARY')]
+          if not vers: sys.exit('No iOS version is open for editing.')
+          ver = vers[0]; print('Version:', ver['attributes']['versionString'])
+          locs = call('GET', f"appStoreVersions/{ver['id']}/appStoreVersionLocalizations")['data']
+          loc = next((l for l in locs if l['attributes']['locale'] == primary), locs[0] if locs else None)
+          if not loc: sys.exit('No language found on the version.')
+          call('PATCH', f"appStoreVersionLocalizations/{loc['id']}", json={'data': {'type': 'appStoreVersionLocalizations', 'id': loc['id'], 'attributes': {
+              'description': L['description'], 'keywords': L['keywords'], 'promotionalText': L['promotionalText'],
+              'supportUrl': L['supportUrl'], 'marketingUrl': L['marketingUrl']}}})
+          print('✓ Description, keywords, promotional text, support and marketing links (' + loc['attributes']['locale'] + ')')
+
+          # App information: subtitle, privacy policy link, categories
+          infos = call('GET', f"apps/{app['id']}/appInfos")['data']
+          info = next((i for i in infos if i['attributes'].get('appStoreState') in editable or i['attributes'].get('state') in ('PREPARE_FOR_SUBMISSION', 'WAITING_FOR_REVIEW', 'READY_FOR_REVIEW')), infos[0])
+          ilocs = call('GET', f"appInfos/{info['id']}/appInfoLocalizations")['data']
+          iloc = next((l for l in ilocs if l['attributes']['locale'] == primary), ilocs[0])
+          call('PATCH', f"appInfoLocalizations/{iloc['id']}", json={'data': {'type': 'appInfoLocalizations', 'id': iloc['id'], 'attributes': {
+              'subtitle': L['subtitle'], 'privacyPolicyUrl': L['privacyPolicyUrl']}}})
+          print('✓ Subtitle and privacy policy link')
+          rel = {'primaryCategory': {'data': {'type': 'appCategories', 'id': L['primaryCategory']}}}
+          if L.get('secondaryCategory'): rel['secondaryCategory'] = {'data': {'type': 'appCategories', 'id': L['secondaryCategory']}}
+          call('PATCH', f"appInfos/{info['id']}", json={'data': {'type': 'appInfos', 'id': info['id'], 'relationships': rel}})
+          print('✓ Categories:', L['primaryCategory'], '/', L.get('secondaryCategory') or '–')
+          EOF
