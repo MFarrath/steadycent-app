@@ -107,6 +107,7 @@ jobs:
             -archivePath "$RUNNER_TEMP/SteadyCent.xcarchive" $AUTH archive \
             DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            TARGETED_DEVICE_FAMILY=1 \
             MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$BUILD" | tail -n 60
       - name: Upload to App Store Connect (TestFlight)
         env:
