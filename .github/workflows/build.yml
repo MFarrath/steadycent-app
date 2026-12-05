@@ -1,0 +1,94 @@
+# Builds SteadyCent test apps in the cloud on every change (or from the Actions tab → Run workflow).
+# - Android: an installable test app (.apk) for Android phones.
+# - iPhone: a simulator build for now; real-device and App Store builds come once the Apple Developer account is ready.
+# The app code is taken from the website repository (MFarrath/steadycent, app/ folder), so web and phone apps stay identical.
+name: Build apps
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the app from the website repository
+        uses: actions/checkout@v4
+        with:
+          repository: MFarrath/steadycent
+          path: site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the web folder
+        run: node scripts/prepare-www.mjs site www
+      - name: Make the logo image for icons and splash screens
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+          mkdir -p assets
+          rsvg-convert -w 1024 -h 1024 --keep-aspect-ratio resources/logo.svg -o assets/logo.png
+          cp assets/logo.png assets/logo-dark.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: |
+            www
+            assets
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm install --no-audit --no-fund
+      - run: npx cap add android
+      - name: Icons and splash screen
+        run: npx @capacitor/assets generate --android --iconBackgroundColor '#252E37' --iconBackgroundColorDark '#252E37' --splashBackgroundColor '#0F172A' --splashBackgroundColorDark '#0F172A'
+      - run: npx cap sync android
+      - name: Build the Android test app
+        run: cd android && ./gradlew assembleDebug --no-daemon
+      - name: Show versions used
+        run: npx cap --version && npm ls @capacitor/core @capacitor/android || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SteadyCent-Android-test
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  ios:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npx cap add ios
+      - name: Icons and splash screen
+        run: npx @capacitor/assets generate --ios --iconBackgroundColor '#252E37' --iconBackgroundColorDark '#252E37' --splashBackgroundColor '#0F172A' --splashBackgroundColorDark '#0F172A'
+      - run: npx cap sync ios
+      - name: Build for the iPhone simulator (no signing needed)
+        run: |
+          set -o pipefail
+          if [ -d ios/App/App.xcworkspace ]; then T="-workspace ios/App/App.xcworkspace"; else T="-project ios/App/App.xcodeproj"; fi
+          xcodebuild $T -scheme App -configuration Debug -sdk iphonesimulator -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -n 40
+          cd build/Build/Products/Debug-iphonesimulator && zip -qry ../../../../SteadyCent-iPhone-simulator.zip App.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SteadyCent-iPhone-simulator
+          path: SteadyCent-iPhone-simulator.zip
