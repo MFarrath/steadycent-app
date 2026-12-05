@@ -30,6 +30,9 @@ jobs:
           mkdir -p assets
           rsvg-convert -w 1024 -h 1024 --keep-aspect-ratio resources/logo.svg -o assets/logo.png
           cp assets/logo.png assets/logo-dark.png
+          rsvg-convert -w 1024 -h 1024 resources/icon.svg -o assets/icon-only.png
+          rsvg-convert -w 1024 -h 1024 resources/icon-foreground.svg -o assets/icon-foreground.png
+          rsvg-convert -w 1024 -h 1024 resources/icon-background.svg -o assets/icon-background.png
       - uses: actions/upload-artifact@v4
         with:
           name: web
