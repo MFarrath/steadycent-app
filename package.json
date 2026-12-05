@@ -1,0 +1,18 @@
+{
+  "name": "steadycent-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SteadyCent iPhone and Android apps, built with Capacitor from the SteadyCent web app.",
+  "scripts": {
+    "prepare-www": "node scripts/prepare-www.mjs site www"
+  },
+  "dependencies": {
+    "@capacitor/android": "latest",
+    "@capacitor/core": "latest",
+    "@capacitor/ios": "latest"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "latest",
+    "@capacitor/cli": "latest"
+  }
+}
