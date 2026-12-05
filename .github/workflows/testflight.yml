@@ -1,0 +1,135 @@
+# Builds the signed iPhone app and sends it to TestFlight.
+# Run it from the Actions tab → "iPhone app to TestFlight" → Run workflow.
+# Uses the App Store Connect API key in this repository's secrets (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, APPLE_TEAM_ID);
+# Xcode's automatic signing creates and renews the certificate and profile with it.
+# The app code comes from the website repository (MFarrath/steadycent, app/ folder), like the test builds.
+name: iPhone app to TestFlight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUNDLE_ID: net.steadycent.app
+  APP_VERSION: 1.0.0
+
+jobs:
+  check:
+    name: Check Apple is ready
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install --quiet pyjwt cryptography requests
+      - name: Check the API key, app ID and App Store Connect app
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          python3 - <<'EOF'
+          import os, sys, time, jwt, requests
+          for k in ('ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8', 'APPLE_TEAM_ID'):
+              if not os.environ.get(k, '').strip():
+                  sys.exit(f'The {k} secret is missing or empty.')
+          if len(os.environ['APPLE_TEAM_ID'].strip()) != 10:
+              sys.exit('APPLE_TEAM_ID should be the 10-character Team ID from developer.apple.com → Account → Membership details.')
+          now = int(time.time())
+          token = jwt.encode({'iss': os.environ['ASC_ISSUER_ID'].strip(), 'iat': now, 'exp': now + 1200, 'aud': 'appstoreconnect-v1'},
+                             os.environ['ASC_KEY_P8'].strip(), algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'].strip(), 'typ': 'JWT'})
+          r = requests.get('https://api.appstoreconnect.apple.com/v1/apps', headers={'Authorization': 'Bearer ' + token},
+                           params={'filter[bundleId]': os.environ['BUNDLE_ID']})
+          if r.status_code == 401:
+              sys.exit('Apple did not accept the API key (401).')
+          r.raise_for_status()
+          apps = [a for a in r.json().get('data', []) if a['attributes'].get('bundleId') == os.environ['BUNDLE_ID']]
+          if not apps:
+              sys.exit('No app with bundle ID ' + os.environ['BUNDLE_ID'] + ' in App Store Connect yet. Create it: Apps → + → New App, then run this again.')
+          print('✓ App Store Connect app found: ' + apps[0]['attributes'].get('name', ''))
+          EOF
+
+  ios:
+    name: Build, sign and upload
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the app from the website repository
+        uses: actions/checkout@v4
+        with:
+          repository: MFarrath/steadycent
+          path: site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build the web folder
+        run: node scripts/prepare-www.mjs site www
+      - name: Make the logo image for icons and splash screens
+        run: |
+          brew install librsvg >/dev/null
+          mkdir -p assets
+          rsvg-convert -w 1024 -h 1024 --keep-aspect-ratio resources/logo.svg -o assets/logo.png
+          cp assets/logo.png assets/logo-dark.png
+      - run: npm install --no-audit --no-fund
+      - run: npx cap add ios
+      - name: Icons and splash screen
+        run: npx @capacitor/assets generate --ios --iconBackgroundColor '#252E37' --iconBackgroundColorDark '#252E37' --splashBackgroundColor '#0F172A' --splashBackgroundColorDark '#0F172A'
+      - run: npx cap sync ios
+      - name: App settings (permissions text, export compliance)
+        run: |
+          P=ios/App/App/Info.plist
+          set_str () { /usr/libexec/PlistBuddy -c "Delete :$1" "$P" 2>/dev/null || true; /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$P"; }
+          set_str NSCameraUsageDescription "SteadyCent uses the camera to photograph receipts and bills, so it can read the shop, date and total."
+          set_str NSPhotoLibraryUsageDescription "SteadyCent lets you pick a photo of a receipt or bill from your library."
+          set_str NSFaceIDUsageDescription "SteadyCent can use Face ID to unlock the app."
+          # Only standard encryption built into iOS is used (password-protected backups), which is exempt.
+          /usr/libexec/PlistBuddy -c "Delete :ITSAppUsesNonExemptEncryption" "$P" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$P"
+      - name: Build and sign
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          RUN: ${{ github.run_number }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -o pipefail
+          KEY="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY"; chmod 600 "$KEY"
+          BUILD=$(( RUN * 100 + ATTEMPT ))   # always goes up, as Apple requires
+          echo "Version $APP_VERSION, build $BUILD"
+          if [ -d ios/App/App.xcworkspace ]; then T="-workspace ios/App/App.xcworkspace"; else T="-project ios/App/App.xcodeproj"; fi
+          AUTH="-allowProvisioningUpdates -authenticationKeyPath $KEY -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
+          xcodebuild $T -scheme App -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/SteadyCent.xcarchive" $AUTH archive \
+            DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$BUILD" | tail -n 60
+      - name: Upload to App Store Connect (TestFlight)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          KEY="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${TEAM}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/SteadyCent.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -n 40
+          echo "✓ Uploaded. Apple takes about 5–15 minutes to process it, then it appears in App Store Connect → TestFlight."
+      - name: Remove the key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
