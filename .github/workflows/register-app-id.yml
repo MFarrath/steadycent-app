@@ -1,0 +1,55 @@
+# Registers the app's ID (net.steadycent.app) with Apple, using the App Store Connect API key
+# kept in this repository's secrets. Safe to run more than once: it only creates the ID if it's missing.
+# Run it from the Actions tab → "Register app ID with Apple" → Run workflow.
+name: Register app ID with Apple
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install --quiet pyjwt cryptography requests
+      - name: Register net.steadycent.app
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          python3 - <<'EOF'
+          import os, sys, time, jwt, requests
+          for k in ('ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_KEY_P8'):
+              if not os.environ.get(k, '').strip():
+                  sys.exit(f'The {k} secret is missing or empty.')
+          key = os.environ['ASC_KEY_P8'].strip().replace('\\n', '\n')
+          if 'BEGIN PRIVATE KEY' not in key:
+              sys.exit('ASC_KEY_P8 should include the -----BEGIN PRIVATE KEY----- and -----END PRIVATE KEY----- lines.')
+          now = int(time.time())
+          try:
+              token = jwt.encode({'iss': os.environ['ASC_ISSUER_ID'].strip(), 'iat': now, 'exp': now + 1200, 'aud': 'appstoreconnect-v1'},
+                                 key, algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'].strip(), 'typ': 'JWT'})
+          except Exception as e:
+              sys.exit('Could not read the .p8 key in ASC_KEY_P8 (' + type(e).__name__ + '). Paste the whole file again.')
+          H = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}
+          API = 'https://api.appstoreconnect.apple.com/v1/bundleIds'
+          BID = 'net.steadycent.app'
+
+          def fail(r, what):
+              errs = (r.json().get('errors') if r.headers.get('content-type', '').startswith('application/json') else None) or []
+              detail = '; '.join((e.get('title') or '') + ' – ' + (e.get('detail') or '') for e in errs) or r.text[:300]
+              sys.exit(f'{what} failed (HTTP {r.status_code}): {detail}')
+
+          r = requests.get(API, headers=H, params={'filter[identifier]': BID, 'limit': 200})
+          if r.status_code == 401:
+              sys.exit('Apple did not accept the API key (401). Check ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8.')
+          if not r.ok:
+              fail(r, 'Looking up the app ID')
+          found = [d for d in r.json().get('data', []) if d['attributes'].get('identifier') == BID]
+          if found:
+              print(f'✓ API key works. {BID} is already registered (name: {found[0]["attributes"].get("name")}).')
+              sys.exit(0)
+          r = requests.post(API, headers=H, json={'data': {'type': 'bundleIds', 'attributes': {'identifier': BID, 'name': 'SteadyCent', 'platform': 'IOS'}}})
+          if not r.ok:
+              fail(r, 'Registering the app ID')
+          print(f'✓ API key works. Registered {BID} as "SteadyCent". You can now create the app in App Store Connect.')
+          EOF
