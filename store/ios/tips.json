@@ -1,0 +1,10 @@
+{
+ "note": "Tip jar products (consumable in-app purchases). Prices are New Zealand dollars; Apple sets the other countries' prices from these.",
+ "baseTerritory": "NZL",
+ "reviewNote": "Optional tip to support the developer. It is a one-off consumable purchase and does not unlock any features or content. Find it in the app under ☰ → Settings → Enjoying SteadyCent? → Buy me a coffee.",
+ "products": [
+  {"productId": "net.steadycent.app.tip.coffee", "refName": "Tip – coffee", "name": "A coffee", "description": "A small thank you for SteadyCent.", "price": "2.99"},
+  {"productId": "net.steadycent.app.tip.bigcoffee", "refName": "Tip – big coffee", "name": "A big coffee", "description": "A bigger thank you for SteadyCent.", "price": "5.99"},
+  {"productId": "net.steadycent.app.tip.coffeecake", "refName": "Tip – coffee and cake", "name": "Coffee and cake", "description": "A generous thank you for SteadyCent.", "price": "9.99"}
+ ]
+}
