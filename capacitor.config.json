@@ -1,0 +1,8 @@
+{
+  "appId": "net.steadycent.app",
+  "appName": "SteadyCent",
+  "webDir": "www",
+  "backgroundColor": "#0F172A",
+  "android": { "backgroundColor": "#0F172A" },
+  "ios": { "backgroundColor": "#0F172A" }
+}
