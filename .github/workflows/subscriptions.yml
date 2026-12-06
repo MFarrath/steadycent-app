@@ -1,0 +1,151 @@
+# Creates or updates the SteadyCent Pro subscriptions in App Store Connect from store/ios/subscriptions.json:
+# the subscription group, the monthly and yearly plans, their names, New Zealand prices (Apple's matching prices
+# everywhere else), availability and the review screenshot of the Subscribe screen.
+# Run it from the Actions tab → "Pro subscriptions" → Run workflow. Safe to run again (prices are only set once).
+name: Pro subscriptions
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  subs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the app from the website repository
+        uses: actions/checkout@v4
+        with:
+          repository: MFarrath/steadycent
+          path: site
+      - run: pip install --quiet pyjwt cryptography requests playwright && python3 -m playwright install --with-deps chromium >/dev/null
+      - name: Take the review screenshot of the Subscribe screen
+        run: |
+          python3 - <<'EOF'
+          import asyncio, pathlib
+          from playwright.async_api import async_playwright
+          MOCK = """window.Capacitor={isNativePlatform:()=>true,getPlatform:()=>'ios',Plugins:{NativePurchases:{
+           getProducts:async(o)=>({products:o.productType==='subs'?[{identifier:'net.steadycent.app.pro.monthly',priceString:'$2.99'},{identifier:'net.steadycent.app.pro.yearly',priceString:'$29.99'}]:[]}),
+           getPurchases:async()=>({purchases:[]}),purchaseProduct:async()=>({})}}};"""
+          async def main():
+              async with async_playwright() as p:
+                  b = await p.chromium.launch()
+                  ctx = await b.new_context(viewport={'width': 430, 'height': 932}, device_scale_factor=3, locale='en-NZ')
+                  await ctx.add_init_script(MOCK)
+                  pg = await ctx.new_page()
+                  await pg.goto(pathlib.Path('site/app/index.html').resolve().as_uri()); await pg.wait_for_timeout(1500)
+                  await pg.click('#sampleBtn'); await pg.wait_for_timeout(800)
+                  await pg.add_style_tag(content='#toast{display:none!important}')
+                  await pg.evaluate("proGate('pro')"); await pg.wait_for_timeout(1000)
+                  await pg.screenshot(path='sub-review.png')
+                  await b.close()
+          asyncio.run(main())
+          EOF
+          ls -la sub-review.png
+      - name: Create or update the subscriptions
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json, os, sys, time, jwt, requests
+          S = json.load(open('store/ios/subscriptions.json'))
+          now = int(time.time())
+          tok = jwt.encode({'iss': os.environ['ASC_ISSUER_ID'].strip(), 'iat': now, 'exp': now + 1200, 'aud': 'appstoreconnect-v1'},
+                           os.environ['ASC_KEY_P8'].strip(), algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'].strip(), 'typ': 'JWT'})
+          BASE = 'https://api.appstoreconnect.apple.com/'
+          H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
+          def call(m, path, ok404=False, **kw):
+              r = requests.request(m, path if path.startswith('http') else BASE + path, headers=H, **kw)
+              if ok404 and r.status_code == 404: return None
+              if not r.ok:
+                  try: errs = '; '.join((e.get('title') or '') + ' – ' + (e.get('detail') or '') for e in r.json().get('errors', []))
+                  except Exception: errs = r.text[:400]
+                  sys.exit(f'{m} {path} failed (HTTP {r.status_code}): {errs}')
+              return r.json() if r.content else {}
+          def all_pages(path, params=None):
+              out, url = [], BASE + path
+              while url:
+                  d = call('GET', url, params=params); params = None
+                  out += d.get('data', []); url = (d.get('links') or {}).get('next')
+              return out
+
+          app = [a for a in call('GET', 'v1/apps', params={'filter[bundleId]': 'net.steadycent.app'})['data'] if a['attributes']['bundleId'] == 'net.steadycent.app'][0]
+          locale = app['attributes'].get('primaryLocale') or 'en-GB'
+          territories = [t['id'] for t in all_pages('v1/territories', {'limit': 200})]
+          shot = open('sub-review.png', 'rb').read()
+
+          # Subscription group
+          groups = all_pages(f"v1/apps/{app['id']}/subscriptionGroups", {'limit': 200})
+          grp = next((g for g in groups if g['attributes']['referenceName'] == S['group']['refName']), None)
+          if not grp:
+              grp = call('POST', 'v1/subscriptionGroups', json={'data': {'type': 'subscriptionGroups', 'attributes': {'referenceName': S['group']['refName']},
+                     'relationships': {'app': {'data': {'type': 'apps', 'id': app['id']}}}}})['data']
+              print('+ Created group', S['group']['refName'])
+          else:
+              print('= Found group', S['group']['refName'])
+          glocs = call('GET', f"v1/subscriptionGroups/{grp['id']}/subscriptionGroupLocalizations")['data']
+          gl = next((l for l in glocs if l['attributes']['locale'] == locale), None)
+          if gl: call('PATCH', f"v1/subscriptionGroupLocalizations/{gl['id']}", json={'data': {'type': 'subscriptionGroupLocalizations', 'id': gl['id'], 'attributes': {'name': S['group']['name']}}})
+          else: call('POST', 'v1/subscriptionGroupLocalizations', json={'data': {'type': 'subscriptionGroupLocalizations', 'attributes': {'locale': locale, 'name': S['group']['name']},
+                    'relationships': {'subscriptionGroup': {'data': {'type': 'subscriptionGroups', 'id': grp['id']}}}}})
+          print('  ✓ Group name:', S['group']['name'])
+
+          existing = {s['attributes']['productId']: s for s in all_pages(f"v1/subscriptionGroups/{grp['id']}/subscriptions", {'limit': 200})}
+          for p in S['products']:
+              pid = p['productId']; sub = existing.get(pid)
+              if not sub:
+                  sub = call('POST', 'v1/subscriptions', json={'data': {'type': 'subscriptions', 'attributes': {
+                          'name': p['refName'], 'productId': pid, 'subscriptionPeriod': p['period'], 'familySharable': False, 'reviewNote': S['reviewNote']},
+                          'relationships': {'group': {'data': {'type': 'subscriptionGroups', 'id': grp['id']}}}}})['data']
+                  print('+ Created', pid)
+              else:
+                  call('PATCH', f"v1/subscriptions/{sub['id']}", json={'data': {'type': 'subscriptions', 'id': sub['id'], 'attributes': {'name': p['refName'], 'reviewNote': S['reviewNote']}}})
+                  print('= Found', pid, '(' + str(sub['attributes'].get('state')) + ')')
+              sid = sub['id']
+
+              locs = call('GET', f'v1/subscriptions/{sid}/subscriptionLocalizations')['data']
+              loc = next((l for l in locs if l['attributes']['locale'] == locale), None)
+              attrs = {'name': p['name'], 'description': p['description']}
+              if loc: call('PATCH', f"v1/subscriptionLocalizations/{loc['id']}", json={'data': {'type': 'subscriptionLocalizations', 'id': loc['id'], 'attributes': attrs}})
+              else: call('POST', 'v1/subscriptionLocalizations', json={'data': {'type': 'subscriptionLocalizations', 'attributes': dict(attrs, locale=locale),
+                        'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}}}}})
+              print('  ✓', locale + ':', p['name'])
+
+              # Prices: NZD base, Apple's equivalent price in every other country (set once)
+              have = call('GET', f'v1/subscriptions/{sid}/prices', params={'limit': 1})['data']
+              if have:
+                  print('  = Prices already set (change them in App Store Connect to avoid affecting subscribers)')
+              else:
+                  pts = all_pages(f'v1/subscriptions/{sid}/pricePoints', {'filter[territory]': S['baseTerritory'], 'limit': 200})
+                  pt = next((x for x in pts if x['attributes'].get('customerPrice') == p['price']), None)
+                  if not pt: sys.exit(f"No {S['baseTerritory']} price point of {p['price']} for {pid}.")
+                  eq = all_pages(f"v1/subscriptionPricePoints/{pt['id']}/equalizations", {'limit': 200})
+                  n = 0
+                  for x in [pt] + eq:
+                      call('POST', 'v1/subscriptionPrices', json={'data': {'type': 'subscriptionPrices', 'attributes': {'startDate': None, 'preserveCurrentPrice': False},
+                          'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}},
+                                            'subscriptionPricePoint': {'data': {'type': 'subscriptionPricePoints', 'id': x['id']}}}}})
+                      n += 1
+                  print(f'  ✓ Price NZ${p["price"]} (+ matching prices in {n - 1} other countries)')
+
+              av = call('GET', f'v1/subscriptions/{sid}/subscriptionAvailability', ok404=True)
+              if not av or not av.get('data'):
+                  call('POST', 'v1/subscriptionAvailabilities', json={'data': {'type': 'subscriptionAvailabilities', 'attributes': {'availableInNewTerritories': True},
+                      'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}},
+                                        'availableTerritories': {'data': [{'type': 'territories', 'id': t} for t in territories]}}}})
+                  print('  ✓ Availability (wherever the app is sold)')
+
+              cur = call('GET', f'v1/subscriptions/{sid}/appStoreReviewScreenshot', ok404=True)
+              if cur and cur.get('data'):
+                  call('DELETE', f"v1/subscriptionAppStoreReviewScreenshots/{cur['data']['id']}")
+              res = call('POST', 'v1/subscriptionAppStoreReviewScreenshots', json={'data': {'type': 'subscriptionAppStoreReviewScreenshots',
+                      'attributes': {'fileName': 'subscribe-screen.png', 'fileSize': len(shot)},
+                      'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}}}}})['data']
+              for op in res['attributes']['uploadOperations']:
+                  r = requests.request(op['method'], op['url'], data=shot[op['offset']:op['offset'] + op['length']], headers={h['name']: h['value'] for h in op.get('requestHeaders', [])})
+                  if not r.ok: sys.exit(f'Screenshot upload failed (HTTP {r.status_code})')
+              call('PATCH', f"v1/subscriptionAppStoreReviewScreenshots/{res['id']}", json={'data': {'type': 'subscriptionAppStoreReviewScreenshots', 'id': res['id'],
+                      'attributes': {'uploaded': True, 'sourceFileChecksum': hashlib.md5(shot).hexdigest()}}})
+              print('  ✓ Review screenshot')
+          print('Done. App Store Connect → SteadyCent → Monetization → Subscriptions should show both plans as "Ready to Submit".')
+          EOF
