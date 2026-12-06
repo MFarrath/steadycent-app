@@ -111,6 +111,14 @@ jobs:
                         'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}}}}})
               print('  ✓', locale + ':', p['name'])
 
+              # Availability first: Apple only accepts prices for countries where the plan is sold
+              av = call('GET', f'v1/subscriptions/{sid}/subscriptionAvailability', ok404=True)
+              if not av or not av.get('data'):
+                  call('POST', 'v1/subscriptionAvailabilities', json={'data': {'type': 'subscriptionAvailabilities', 'attributes': {'availableInNewTerritories': True},
+                      'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}},
+                                        'availableTerritories': {'data': [{'type': 'territories', 'id': t} for t in territories]}}}})
+                  print('  ✓ Availability (wherever the app is sold)')
+
               # Prices: NZD base, Apple's equivalent price in every other country (set once)
               have = call('GET', f'v1/subscriptions/{sid}/prices', params={'limit': 1})['data']
               if have:
@@ -127,13 +135,6 @@ jobs:
                                             'subscriptionPricePoint': {'data': {'type': 'subscriptionPricePoints', 'id': x['id']}}}}})
                       n += 1
                   print(f'  ✓ Price NZ${p["price"]} (+ matching prices in {n - 1} other countries)')
-
-              av = call('GET', f'v1/subscriptions/{sid}/subscriptionAvailability', ok404=True)
-              if not av or not av.get('data'):
-                  call('POST', 'v1/subscriptionAvailabilities', json={'data': {'type': 'subscriptionAvailabilities', 'attributes': {'availableInNewTerritories': True},
-                      'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}},
-                                        'availableTerritories': {'data': [{'type': 'territories', 'id': t} for t in territories]}}}})
-                  print('  ✓ Availability (wherever the app is sold)')
 
               cur = call('GET', f'v1/subscriptions/{sid}/appStoreReviewScreenshot', ok404=True)
               if cur and cur.get('data'):
