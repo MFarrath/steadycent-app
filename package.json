@@ -9,9 +9,12 @@
   "dependencies": {
     "@aparajita/capacitor-biometric-auth": "^10.0.0",
     "@capacitor/android": "^8.0.0",
-    "@capgo/native-purchases": "^8.0.0",
     "@capacitor/core": "^8.0.0",
-    "@capacitor/ios": "^8.0.0"
+    "@capacitor/haptics": "^8.0.0",
+    "@capacitor/ios": "^8.0.0",
+    "@capacitor/status-bar": "^8.0.0",
+    "@capgo/native-purchases": "^8.0.0",
+    "steadycent-native": "file:plugins/steadycent-native"
   },
   "devDependencies": {
     "@capacitor/assets": "latest",
