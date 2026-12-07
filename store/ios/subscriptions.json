@@ -2,7 +2,7 @@
  "note": "SteadyCent Pro subscriptions (auto-renewable). Prices are New Zealand dollars; Apple sets matching prices in the other countries.",
  "baseTerritory": "NZL",
  "group": {"refName": "SteadyCent Pro", "name": "SteadyCent Pro"},
- "reviewNote": "SteadyCent Pro unlocks AI features (every receipt item listed and sorted, PDF bank statements read, money tips) with 75 AI requests a week. Subscribe from ☰ → Settings → AI assistant → SteadyCent Pro, or tap any PRO badge. Restore purchases is on the same screen.",
+ "reviewNote": "SteadyCent Pro unlocks AI features (every receipt item listed and sorted, PDF bank statements read, money tips) with 75 Pro requests a week. Subscribe from ☰ → Settings → AI assistant → SteadyCent Pro, or tap any PRO badge. Restore purchases is on the same screen.",
  "products": [
   {"productId": "net.steadycent.app.pro.monthly", "refName": "SteadyCent Pro – monthly", "period": "ONE_MONTH", "name": "SteadyCent Pro (monthly)", "description": "AI receipt reading, statements and tips.", "price": "2.99"},
   {"productId": "net.steadycent.app.pro.yearly", "refName": "SteadyCent Pro – yearly", "period": "ONE_YEAR", "name": "SteadyCent Pro (yearly)", "description": "AI receipt reading, statements and tips.", "price": "29.99"}
