@@ -139,7 +139,7 @@ jobs:
 
               cur = call('GET', f'v1/subscriptions/{sid}/appStoreReviewScreenshot', ok404=True)
               if cur and cur.get('data'):
-                  call('DELETE', f"v1/subscriptionAppStoreReviewScreenshots/{cur['data']['id']}")
+                  print('  = Review screenshot already attached (kept: Apple locks it once the plan is ready to submit)'); continue
               res = call('POST', 'v1/subscriptionAppStoreReviewScreenshots', json={'data': {'type': 'subscriptionAppStoreReviewScreenshots',
                       'attributes': {'fileName': 'subscribe-screen.png', 'fileSize': len(shot)},
                       'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}}}}})['data']
