@@ -35,7 +35,7 @@ jobs:
           apps = [a for a in call('GET', 'apps', params={'filter[bundleId]': 'net.steadycent.app'})['data'] if a['attributes']['bundleId'] == 'net.steadycent.app']
           if not apps: sys.exit('App not found in App Store Connect.')
           app = apps[0]; primary = app['attributes'].get('primaryLocale')
-          print('App:', app['attributes']['name'], '| primary language:', primary)
+          print('App:', app['attributes']['name'], '| Apple ID:', app['id'], '| App Store link: https://apps.apple.com/app/id' + app['id'], '| primary language:', primary)
 
           # The version being prepared (1.0 to start with)
           editable = {'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED', 'INVALID_BINARY'}
