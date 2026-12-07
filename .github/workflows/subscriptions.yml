@@ -54,12 +54,13 @@ jobs:
                            os.environ['ASC_KEY_P8'].strip(), algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'].strip(), 'typ': 'JWT'})
           BASE = 'https://api.appstoreconnect.apple.com/'
           H = {'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'}
-          def call(m, path, ok404=False, **kw):
+          def call(m, path, ok404=False, soft=False, **kw):
               r = requests.request(m, path if path.startswith('http') else BASE + path, headers=H, **kw)
               if ok404 and r.status_code == 404: return None
               if not r.ok:
                   try: errs = '; '.join((e.get('title') or '') + ' – ' + (e.get('detail') or '') for e in r.json().get('errors', []))
                   except Exception: errs = r.text[:400]
+                  if soft: print(f'  ! Skipped {m} {path} (HTTP {r.status_code}): {errs}'); return None  # e.g. a field Apple has locked while in review
                   sys.exit(f'{m} {path} failed (HTTP {r.status_code}): {errs}')
               return r.json() if r.content else {}
           def all_pages(path, params=None):
@@ -85,7 +86,7 @@ jobs:
               print('= Found group', S['group']['refName'])
           glocs = call('GET', f"v1/subscriptionGroups/{grp['id']}/subscriptionGroupLocalizations")['data']
           gl = next((l for l in glocs if l['attributes']['locale'] == locale), None)
-          if gl: call('PATCH', f"v1/subscriptionGroupLocalizations/{gl['id']}", json={'data': {'type': 'subscriptionGroupLocalizations', 'id': gl['id'], 'attributes': {'name': S['group']['name']}}})
+          if gl: call('PATCH', f"v1/subscriptionGroupLocalizations/{gl['id']}", soft=True, json={'data': {'type': 'subscriptionGroupLocalizations', 'id': gl['id'], 'attributes': {'name': S['group']['name']}}})
           else: call('POST', 'v1/subscriptionGroupLocalizations', json={'data': {'type': 'subscriptionGroupLocalizations', 'attributes': {'locale': locale, 'name': S['group']['name']},
                     'relationships': {'subscriptionGroup': {'data': {'type': 'subscriptionGroups', 'id': grp['id']}}}}})
           print('  ✓ Group name:', S['group']['name'])
@@ -99,14 +100,14 @@ jobs:
                           'relationships': {'group': {'data': {'type': 'subscriptionGroups', 'id': grp['id']}}}}})['data']
                   print('+ Created', pid)
               else:
-                  call('PATCH', f"v1/subscriptions/{sub['id']}", json={'data': {'type': 'subscriptions', 'id': sub['id'], 'attributes': {'name': p['refName'], 'reviewNote': S['reviewNote']}}})
+                  call('PATCH', f"v1/subscriptions/{sub['id']}", soft=True, json={'data': {'type': 'subscriptions', 'id': sub['id'], 'attributes': {'reviewNote': S['reviewNote']}}})
                   print('= Found', pid, '(' + str(sub['attributes'].get('state')) + ')')
               sid = sub['id']
 
               locs = call('GET', f'v1/subscriptions/{sid}/subscriptionLocalizations')['data']
               loc = next((l for l in locs if l['attributes']['locale'] == locale), None)
               attrs = {'name': p['name'], 'description': p['description']}
-              if loc: call('PATCH', f"v1/subscriptionLocalizations/{loc['id']}", json={'data': {'type': 'subscriptionLocalizations', 'id': loc['id'], 'attributes': attrs}})
+              if loc: call('PATCH', f"v1/subscriptionLocalizations/{loc['id']}", soft=True, json={'data': {'type': 'subscriptionLocalizations', 'id': loc['id'], 'attributes': attrs}})
               else: call('POST', 'v1/subscriptionLocalizations', json={'data': {'type': 'subscriptionLocalizations', 'attributes': dict(attrs, locale=locale),
                         'relationships': {'subscription': {'data': {'type': 'subscriptions', 'id': sid}}}}})
               print('  ✓', locale + ':', p['name'])
