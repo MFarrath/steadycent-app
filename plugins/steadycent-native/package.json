@@ -1,12 +1,21 @@
 {
   "name": "steadycent-native",
   "version": "1.0.0",
-  "description": "SteadyCent's own iPhone features: Apple's document scanner and on-device text recognition.",
+  "description": "SteadyCent's own phone features: the document scanner and on-device text recognition (Apple's on iPhone, Google's ML Kit on Android).",
   "private": true,
   "license": "UNLICENSED",
-  "files": ["ios/", "Package.swift"],
+  "files": [
+    "ios/",
+    "android/",
+    "Package.swift"
+  ],
   "capacitor": {
-    "ios": { "src": "ios" }
+    "ios": {
+      "src": "ios"
+    },
+    "android": {
+      "src": "android"
+    }
   },
   "peerDependencies": {
     "@capacitor/core": "^8.0.0"
